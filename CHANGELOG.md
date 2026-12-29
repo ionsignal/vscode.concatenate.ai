@@ -2,6 +2,22 @@
 
 All notable changes to the "Concatenate for AI" extension will be documented in this file.
 
+## [0.6.0] - 2026-12-29
+
+### Added
+- Save and reuse selections of files and folders across sessions in the same workspace.
+- Drag files and folders into the new Concatenate for AI view in the Explorer.
+- Concatenate files from open editors, the active editor, or Source Control.
+- Generate a file tree without including file contents.
+- Adjust filtering and output options for a single run without changing your settings.
+- Use `.concatenateignore` to exclude files and folders independently of `.gitignore`.
+
+### Changed
+- Grouped commands under a single **Concatenate for AI** submenu.
+- The open editor picker now uses VS Code's file labels and icons from your current theme.
+- The options prompt stays visible while you search.
+- Raised the minimum required VS Code version from `1.100.0` to `1.110.0`.
+
 ## [0.5.1] - 2026-08-18
 
 ### Fixed
