@@ -1,92 +1,113 @@
 # Concatenate for AI
 
-Concatenate for AI creates one unsaved Markdown document from files and folders selected in the VS Code Explorer. Use the generated document to provide source and documentation context to Fable or GPT-5.6.
+Combine files and folders into a single Markdown document, ready to paste into your AI assistant of choice.
 
-![Demonstration of selecting multiple files](assets/demo-select-files-and-folders.gif)
+Pick files from the Explorer, open editors, or Source Control. If you regularly work with the same set of files, save the selection and reuse it later.
 
-## What does the extension include?
+Everything runs locally. The extension opens a new, unsaved document and never uploads your files.
 
-- **Selected files:** Includes explicitly selected files, even when their extensions are not listed in `concatenate.recursiveSearchFileExtensions`.
-- **Selected folders:** Recursively includes matching files from selected folders.
-- **Duplicate selections:** Includes a file once when it is selected directly and also discovered through a selected folder.
-- **Folder filtering:** Applies configured extensions and `.gitignore` rules during folder traversal.
-- **Deterministic order:** Lists directories before files and sorts entries alphabetically.
-- **File paths:** Uses workspace-relative paths when all selections belong to one workspace folder. Otherwise, it uses a common base path when available. It uses the resource URI when it cannot derive a relative path.
-- **Optional hierarchy:** Prepends an ASCII hierarchy, rendered as a fenced `text` block, that represents the selected and traversed files.
+![Demonstration of selecting multiple files](assets/demo.gif)
 
-Folder traversal skips `.git` directories and symbolic-link entries.
+## Getting started
 
-## How does the output format files?
+1. Select files, folders, or both in the VS Code Explorer.
+2. Right-click and open the **Concatenate for AI** submenu.
+3. Choose **Concatenate**.
 
-Each included file starts with a `File:` header followed by its path.
+To change which files are included or add a file tree, choose **Concatenate with Options...** instead. These options apply to the current run only.
+
+If you only need the directory structure, choose **Generate File Tree**.
+
+## Other ways to select files
+
+Open the Command Palette and search for `Concatenate for AI`.
+
+| Command | What it does |
+| --- | --- |
+| Concatenate... | Choose files, folders, editors, or a saved selection. |
+| Active Editor | Include the file you're currently editing. |
+| Open Editors... | Pick individual files from your open tabs. |
+| All Open Editors | Include all open text files. |
+| Saved Selection... | Choose a previously saved selection. |
+| Generate File Tree... | Create a file tree without file contents. |
+
+You can also right-click an editor tab or a group of changes in Source Control.
+
+The extension reads saved file contents. Save any pending edits first. Untitled editors are skipped.
+
+## Save and reuse selections
+
+Expand **Concatenate for AI** in the Explorer to manage your selections.
+
+Drag files and folders into the view, or right-click them and choose **Add to Current Selection**. Once you have everything you need, choose **Save Selection As...** and give it a name.
+
+Saved selections belong to the current workspace. You can run them directly, rename them, or load them back into the current selection.
+
+Only file and folder references are saved. Each run reads their latest contents.
+
+## Filtering files
+
+When scanning folders, the extension respects `.gitignore`, `.concatenateignore`, and your configured file extensions.
+
+For example, create a `.concatenateignore` file in your project root to leave out generated files and tests without changing your Git configuration:
+
+```gitignore
+dist/
+coverage/
+*.test.ts
+package-lock.json
+```
+
+Custom ignore files use `.gitignore` syntax and can also be placed in subdirectories.
+
+Files you select explicitly bypass these filters. If you select a file and its parent folder, the file appears only once.
+
+Folder scans skip `.git` directories and symbolic links.
+
+## Output format
+
+Each file starts with a `File:` header followed by its path and contents.
+
+Paths are relative to the workspace folder when possible. Otherwise, the extension uses a common base path or the full resource URI.
+
+Directories come first, followed by files, with both sorted alphabetically.
 
 | File type | Content fence |
 | --- | --- |
 | `.md`, `.mdx`, `.markdown` | Four backticks |
-| All other text files | Three backticks |
+| Other text files | Three backticks |
 
-The extension handles non-text and unavailable files explicitly:
+You can optionally include a file tree at the top of the document, rendered as a fenced `text` block.
 
-- Empty text files produce `(empty file)`.
-- Missing selected files produce `(file not found)`.
-- Detected binary files produce `(Binary file omitted)`.
-- File read failures produce an inline `error` code block.
-- Directory traversal and `.gitignore` failures appear in a `Discovery issues:` section.
+Empty, missing, and binary files get a short placeholder instead of a code block. Read errors appear alongside the affected file. Problems accessing folders or ignore files appear in a `Discovery issues:` section.
 
-If folder traversal finds no matching files, the extension does not open an output document.
+If no files match, concatenation won't open an empty document.
 
-## How do I create a document?
+## Settings
 
-1. In the VS Code Explorer, select one or more files, folders, or both.
-2. Right-click a selected file and choose **Concatenate for AI: Selected Files**.
-3. Right-click a selected folder and choose **Concatenate for AI: Folder**.
-4. The extension opens a new unsaved Markdown document.
+Search for `Concatenate for AI` in VS Code Settings.
 
-For a mixed file-and-folder selection, use the command from the resource you right-click. The extension collects all selected resources.
-
-## Which settings are available?
-
-Configure these resource-scoped settings in VS Code Settings.
-
-| Setting | Default | Effect |
+| Setting | Default | Description |
 | --- | --- | --- |
-| `concatenate.recursiveSearchFileExtensions` | `["md", "mdx", "ts", "js", "tsx", "jsx", "json", "py", "go", "rs", "java"]` | Includes these extensions while recursively scanning selected folders. Explicitly selected files are not filtered by this setting. |
-| `concatenate.prependFileHierarchy` | `false` | Prepends an ASCII hierarchy for the selected and traversed structure. |
+| `concatenate.prependFileHierarchy` | `false` | Include a file tree at the top of the document. |
+| `concatenate.respectGitIgnore` | `true` | Apply `.gitignore` rules when scanning folders. |
+| `concatenate.respectCustomIgnore` | `true` | Apply custom ignore rules when scanning folders. |
+| `concatenate.customIgnoreFile` | `.concatenateignore` | Name of the custom ignore file. Must be a filename, not a path. |
+| `concatenate.recursiveSearchFileExtensions` | `["md", "mdx", "ts", "js", "tsx", "jsx", "json", "py", "go", "rs", "java"]` | File extensions to include when scanning folders. |
 
-Extension values are case-insensitive. A leading period, such as `.ts`, is accepted.
+Extensions are case-insensitive. Both `ts` and `.ts` work.
 
-## How do I build the extension?
+## Building from source
 
-### Prerequisites
+Requires Node.js, npm, and VS Code `^1.110.0`.
 
-- Node.js and npm. This repository does not declare a required Node.js version.
-- VS Code `^1.100.0` to run the extension.
+```sh
+npm install
+npm run compile
+npm run lint
+```
 
-### Build steps
-
-1. Install dependencies.
-
-   ```sh
-   npm install
-   ```
-
-   Expected result: npm installs the packages required to compile and lint the extension.
-
-2. Compile the TypeScript source.
-
-   ```sh
-   npm run compile
-   ```
-
-   Expected result: the command removes the existing `out` directory and writes compiled extension files to `out`.
-
-3. Run the linter.
-
-   ```sh
-   npm run lint
-   ```
-
-   Expected result: ESLint reports no errors for TypeScript files in `src`.
+Run `npm run check` to compile and lint in one step.
 
 ## Feedback and contributions
 
