@@ -16,73 +16,47 @@ interface Resource {
   uri: vscode.Uri
 }
 
-type Classified = Resource | Issue
-
 export async function select(
   uri: vscode.Uri | undefined,
   selected: readonly vscode.Uri[] | undefined
 ): Promise<Selection> {
-  const inputs = selected && selected.length > 0 ? selected : uri ? [uri] : []
+  const candidates = selected && selected.length > 0 ? selected : uri ? [uri] : []
   const unique = new Map<string, vscode.Uri>()
-  for (const input of inputs) {
-    const target = normalize(input)
+  for (const candidate of candidates) {
+    const target = normalize(candidate)
     const key = identity(target)
     if (!unique.has(key)) {
       unique.set(key, target)
     }
   }
-  const candidates = [...unique.values()].sort(compare)
-  const classified = await Promise.all(candidates.map(classify))
-  const resources = classified.filter(isResource)
-  const issues = classified.filter(isIssue)
-  const files = resources
-    .filter(resource => resource.type === 'file')
-    .map(resource => resource.uri)
-    .sort(compare)
-  const folders = resources
-    .filter(resource => resource.type === 'folder')
-    .map(resource => resource.uri)
-    .sort(compare)
-  return {
-    inputs: candidates,
-    targets: resources.map(resource => resource.uri),
-    files,
-    folders,
-    issues,
+  const inputs = [...unique.values()].sort(compare)
+  const selection: Selection = { inputs, targets: [], files: [], folders: [], issues: [] }
+  for (const result of await Promise.all(inputs.map(classify))) {
+    if ('kind' in result) {
+      selection.issues.push(result)
+      continue
+    }
+    const group = result.type === 'file' ? selection.files : selection.folders
+    group.push(result.uri)
+    selection.targets.push(result.uri)
   }
+  return selection
 }
 
-async function classify(uri: vscode.Uri): Promise<Classified> {
+async function classify(uri: vscode.Uri): Promise<Resource | Issue> {
   try {
-    const result = await fs.stat(uri)
-    if (fs.isDirectory(result.type)) {
-      return {
-        type: 'folder',
-        uri,
-      }
+    const { type } = await fs.stat(uri)
+    if (fs.isDirectory(type)) {
+      return { type: 'folder', uri }
     }
-    if (fs.isFile(result.type)) {
-      return {
-        type: 'file',
-        uri,
-      }
+    if (fs.isFile(type)) {
+      return { type: 'file', uri }
     }
     return create('selection', uri, 'The selected resource is neither a file nor a directory.')
   } catch (error) {
     if (fs.isMissing(error)) {
-      return {
-        type: 'file',
-        uri,
-      }
+      return { type: 'file', uri }
     }
     return create('selection', uri, fs.message(error))
   }
-}
-
-function isResource(value: Classified): value is Resource {
-  return 'type' in value
-}
-
-function isIssue(value: Classified): value is Issue {
-  return 'kind' in value
 }

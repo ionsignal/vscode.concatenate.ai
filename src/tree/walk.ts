@@ -21,30 +21,19 @@ export async function walk(rootUri: vscode.Uri, options: WalkOptions = {}): Prom
   const tree = folder(display(root), root)
   const issues: Issue[] = []
   if (insideGitDirectory(root)) {
-    return {
-      tree,
-      issues,
-    }
+    return { tree, issues }
   }
   const ignore = options.gitIgnore === false ? undefined : await scope(root)
   if (ignore?.blocked) {
-    return {
-      tree,
-      issues: [ignore.blocked],
-    }
+    return { tree, issues: [ignore.blocked] }
   }
   const rootPath = ignore?.rootPath ?? ''
-  if (ignore && rootPath !== '' && ignores(ignore.layers, rootPath, true)) {
-    return {
-      tree,
-      issues,
-    }
+  const layers = ignore?.layers ?? []
+  if (rootPath === '' || !ignores(layers, rootPath, true)) {
+    tree.children = await scan(root, rootPath, layers, options, issues)
+    sort(tree)
   }
-  tree.children = await scan(root, rootPath, ignore?.layers ?? [], options, issues)
-  return {
-    tree,
-    issues,
-  }
+  return { tree, issues }
 }
 
 async function scan(
@@ -77,7 +66,7 @@ async function scan(
     }
     const entryPath = path.posix.join(relativePath, name)
     const isFolder = isDirectory(type)
-    if (active.length > 0 && ignores(active, entryPath, isFolder)) {
+    if (ignores(active, entryPath, isFolder)) {
       continue
     }
     const uri = normalize(vscode.Uri.joinPath(directory, name))
@@ -85,20 +74,15 @@ async function scan(
       const node = folder(name, uri)
       node.children = await scan(uri, entryPath, active, options, issues)
       nodes.push(node)
-      continue
-    }
-    if (isFile(type) && included(name, options.extensions)) {
+    } else if (isFile(type) && included(name, options.extensions)) {
       nodes.push(file(uri))
     }
   }
-  const sorted = folder('', undefined)
-  sorted.children = nodes
-  sort(sorted)
-  return sorted.children
+  return nodes
 }
 
 function insideGitDirectory(uri: vscode.Uri): boolean {
-  return uri.path.split('/').some(segment => segment === '.git')
+  return uri.path.split('/').includes('.git')
 }
 
 function included(name: string, extensions?: ReadonlySet<string>): boolean {
