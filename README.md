@@ -6,7 +6,7 @@ Pick files from the Explorer, open editors, or Source Control. If you regularly 
 
 Everything runs locally. The extension opens a new, unsaved document and never uploads your files.
 
-![Demonstration of selecting multiple files](assets/demo.gif)
+![Demonstration of selecting multiple files](https://raw.githubusercontent.com/ionsignal/vscode.concatenate.ai/main/assets/demo.gif)
 
 ## Getting started
 
