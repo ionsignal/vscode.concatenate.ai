@@ -2,6 +2,11 @@
 
 All notable changes to the "Concatenate for AI" extension will be documented in this file.
 
+## [0.6.1] - 2026-12-29
+
+### Fixed
+- Use absolute image URL for README
+
 ## [0.6.0] - 2026-12-29
 
 ### Added
