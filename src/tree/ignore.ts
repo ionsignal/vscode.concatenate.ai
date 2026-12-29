@@ -1,21 +1,26 @@
+import { posix } from 'node:path'
 import * as vscode from 'vscode'
 import ignore, { type Ignore } from 'ignore'
 import { create, type Issue } from '../issue'
-import { message, read, stat } from '../vscode/fs'
+import { MAX_FILE_MIB, message, read, stat } from '../vscode/fs'
 import { identity, normalize, parent, relative } from '../vscode/uri'
 
-export interface IgnoreLayer {
+interface IgnoreLayer {
   rules: Ignore
   base: string
 }
 
-export interface IgnoreScope {
-  rootPath: string
-  layers: IgnoreLayer[]
-  blocked?: Issue
+export interface IgnoreChain {
+  filename: string
+  layers: readonly IgnoreLayer[]
 }
 
-export type LoadResult =
+interface LoadFailure {
+  kind: 'error'
+  issue: Issue
+}
+
+type LoadResult =
   | {
       kind: 'none'
     }
@@ -23,55 +28,92 @@ export type LoadResult =
       kind: 'layer'
       layer: IgnoreLayer
     }
+  | LoadFailure
+
+export type ExtendResult =
   | {
-      kind: 'error'
-      issue: Issue
+      kind: 'chains'
+      chains: readonly IgnoreChain[]
     }
+  | LoadFailure
+
+export type ScopeResult =
+  | {
+      kind: 'included'
+      path: string
+      chains: readonly IgnoreChain[]
+    }
+  | {
+      kind: 'excluded'
+    }
+  | LoadFailure
 
 type Match = 'ignored' | 'included' | undefined
 
-export async function scope(directory: vscode.Uri): Promise<IgnoreScope> {
+export async function scope(
+  directory: vscode.Uri,
+  filenames: readonly string[]
+): Promise<ScopeResult> {
+  let chains: readonly IgnoreChain[] = filenames.map(filename => ({ filename, layers: [] }))
+  let path = ''
+  if (chains.length === 0) {
+    return { kind: 'included', path, chains }
+  }
   const target = normalize(directory)
-  const root = await base(target)
-  const rootPath = relativePath(root, target)
-  const layers: IgnoreLayer[] = []
-  for (const ancestor of ancestors(root, rootPath)) {
-    const result = await load(ancestor, relativePath(root, ancestor))
-    if (result.kind === 'layer') {
-      layers.push(result.layer)
-      continue
-    }
+  let current = await base(target)
+  for (const part of descent(current, target)) {
+    const result = await extend(chains, current, path)
     if (result.kind === 'error') {
-      return {
-        rootPath,
-        layers,
-        blocked: result.issue,
-      }
+      return result
     }
+    chains = result.chains
+    path = posix.join(path, part)
+    if (ignores(chains, path, true)) {
+      return { kind: 'excluded' }
+    }
+    current = vscode.Uri.joinPath(current, part)
   }
-  return {
-    rootPath,
-    layers,
-  }
+  return { kind: 'included', path, chains }
 }
 
-export async function load(directory: vscode.Uri, base: string): Promise<LoadResult> {
-  const file = vscode.Uri.joinPath(directory, '.gitignore')
+export async function extend(
+  chains: readonly IgnoreChain[],
+  directory: vscode.Uri,
+  base: string
+): Promise<ExtendResult> {
+  const extended: IgnoreChain[] = []
+  for (const chain of chains) {
+    const result = await load(directory, base, chain.filename)
+    if (result.kind === 'error') {
+      return result
+    }
+    extended.push(
+      result.kind === 'layer' ? { ...chain, layers: [...chain.layers, result.layer] } : chain
+    )
+  }
+  return { kind: 'chains', chains: extended }
+}
+
+export function ignores(
+  chains: readonly IgnoreChain[],
+  entryPath: string,
+  isDirectory: boolean
+): boolean {
+  return chains.some(chain => excludes(chain.layers, entryPath, isDirectory))
+}
+
+async function load(directory: vscode.Uri, base: string, filename: string): Promise<LoadResult> {
+  const file = vscode.Uri.joinPath(directory, filename)
   const result = await read(file, { strict: true })
-  if (result.kind === 'missing') {
-    return { kind: 'none' }
-  }
-  if (result.kind === 'binary') {
-    return {
-      kind: 'error',
-      issue: create('ignore', file, 'The .gitignore file is binary.'),
-    }
-  }
-  if (result.kind === 'error') {
-    return {
-      kind: 'error',
-      issue: create('ignore', file, `Unable to read .gitignore: ${result.message}`),
-    }
+  switch (result.kind) {
+    case 'missing':
+      return { kind: 'none' }
+    case 'binary':
+      return failure(file, `The ${filename} file is binary.`)
+    case 'oversized':
+      return failure(file, `The ${filename} file exceeds the ${MAX_FILE_MIB} MiB limit.`)
+    case 'error':
+      return failure(file, `Unable to read ${filename}: ${result.message}`)
   }
   if (result.text.trim() === '') {
     return { kind: 'none' }
@@ -88,14 +130,15 @@ export async function load(directory: vscode.Uri, base: string): Promise<LoadRes
       },
     }
   } catch (error) {
-    return {
-      kind: 'error',
-      issue: create('ignore', file, `Unable to parse .gitignore: ${message(error)}`),
-    }
+    return failure(file, `Unable to parse ${filename}: ${message(error)}`)
   }
 }
 
-export function ignores(
+function failure(file: vscode.Uri, reason: string): LoadFailure {
+  return { kind: 'error', issue: create('ignore', file, reason) }
+}
+
+function excludes(
   layers: readonly IgnoreLayer[],
   entryPath: string,
   isDirectory: boolean
@@ -148,29 +191,9 @@ async function hasGitMarker(directory: vscode.Uri): Promise<boolean> {
   }
 }
 
-function ancestors(root: vscode.Uri, rootPath: string): vscode.Uri[] {
-  const result: vscode.Uri[] = []
-  let current = root
-  for (const part of rootPath.split('/')) {
-    if (!part || part === '.') {
-      continue
-    }
-    result.push(current)
-    current = normalize(vscode.Uri.joinPath(current, part))
-  }
-  return result
-}
-
-function relativePath(root: vscode.Uri, target: vscode.Uri): string {
-  const path = relative(root, target)
-  if (path === undefined || outside(path)) {
-    return ''
-  }
-  return path === '.' ? '' : path
-}
-
-function outside(path: string): boolean {
-  return path === '..' || path.startsWith('../')
+function descent(root: vscode.Uri, target: vscode.Uri): string[] {
+  const parts = relative(root, target)?.split('/').filter(Boolean) ?? []
+  return parts[0] === '..' ? [] : parts
 }
 
 function layerPath(layer: IgnoreLayer, entryPath: string): string | undefined {

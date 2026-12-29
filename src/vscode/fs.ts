@@ -1,5 +1,10 @@
 import * as vscode from 'vscode'
+import { open, type FileHandle } from 'node:fs/promises'
 import { TextDecoder } from 'node:util'
+
+export const MAX_FILE_MIB = 8
+const MAX_FILE_BYTES = MAX_FILE_MIB * 1024 * 1024
+const BINARY_SAMPLE_BYTES = 512
 
 export type FileRead =
   | {
@@ -11,6 +16,9 @@ export type FileRead =
     }
   | {
       kind: 'binary'
+    }
+  | {
+      kind: 'oversized'
     }
   | {
       kind: 'error'
@@ -31,16 +39,18 @@ export interface ReadOptions {
   strict?: boolean
 }
 
+type Loaded = Uint8Array | 'binary' | 'oversized'
+
 export async function read(uri: vscode.Uri, options: ReadOptions = {}): Promise<FileRead> {
   try {
-    const bytes = await vscode.workspace.fs.readFile(uri)
-    if (isBinary(bytes)) {
-      return { kind: 'binary' }
+    const loaded = await (uri.scheme === 'file' ? loadLocal(uri.fsPath) : loadProvided(uri))
+    if (typeof loaded === 'string') {
+      return { kind: loaded }
     }
 
     return {
       kind: 'text',
-      text: new TextDecoder('utf-8', { fatal: options.strict === true }).decode(bytes),
+      text: new TextDecoder('utf-8', { fatal: options.strict === true }).decode(loaded),
     }
   } catch (error) {
     if (isMissing(error)) {
@@ -101,12 +111,44 @@ function errorCode(error: unknown): string | undefined {
   return typeof code === 'string' ? code : undefined
 }
 
-function isBinary(bytes: Uint8Array): boolean {
-  const length = Math.min(bytes.length, 512)
-  for (let index = 0; index < length; index++) {
-    if (bytes[index] === 0x00) {
-      return true
+async function loadLocal(filePath: string): Promise<Loaded> {
+  const handle = await open(filePath)
+  try {
+    if (isBinary(await readStart(handle, BINARY_SAMPLE_BYTES))) {
+      return 'binary'
     }
+    const { size } = await handle.stat()
+    return size > MAX_FILE_BYTES ? 'oversized' : await readStart(handle, size)
+  } finally {
+    await handle.close()
   }
-  return false
+}
+
+async function loadProvided(uri: vscode.Uri): Promise<Loaded> {
+  const { size } = await stat(uri)
+  if (size > MAX_FILE_BYTES) {
+    return 'oversized'
+  }
+  const bytes = await vscode.workspace.fs.readFile(uri)
+  if (isBinary(bytes)) {
+    return 'binary'
+  }
+  return bytes.length > MAX_FILE_BYTES ? 'oversized' : bytes
+}
+
+async function readStart(handle: FileHandle, limit: number): Promise<Uint8Array> {
+  const buffer = Buffer.alloc(limit)
+  let length = 0
+  while (length < limit) {
+    const { bytesRead } = await handle.read(buffer, length, limit - length, length)
+    if (bytesRead === 0) {
+      break
+    }
+    length += bytesRead
+  }
+  return buffer.subarray(0, length)
+}
+
+function isBinary(bytes: Uint8Array): boolean {
+  return bytes.subarray(0, BINARY_SAMPLE_BYTES).includes(0)
 }

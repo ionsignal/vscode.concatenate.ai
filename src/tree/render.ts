@@ -1,19 +1,16 @@
 import { type DirectoryNode, type TreeNode } from './model'
 
-export function render(root: DirectoryNode): string {
-  return `${root.name}\n${children(root.children, '')}`.trimEnd()
+export function* render(root: DirectoryNode): Generator<string> {
+  yield root.name
+  yield* children(root.children, '')
 }
 
-function children(nodes: readonly TreeNode[], prefix: string): string {
-  let result = ''
-  for (let index = 0; index < nodes.length; index++) {
-    const node = nodes[index]
+function* children(nodes: readonly TreeNode[], prefix: string): Generator<string> {
+  for (const [index, node] of nodes.entries()) {
     const last = index === nodes.length - 1
-    const connector = last ? '└─ ' : '├─ '
-    result += `${prefix}${connector}${node.name}\n`
+    yield `${prefix}${last ? '└─ ' : '├─ '}${node.name}`
     if (node.type === 'directory') {
-      result += children(node.children, `${prefix}${last ? '   ' : '|  '}`)
+      yield* children(node.children, `${prefix}${last ? '   ' : '|  '}`)
     }
   }
-  return result
 }

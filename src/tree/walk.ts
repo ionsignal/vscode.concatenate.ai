@@ -3,12 +3,13 @@ import * as vscode from 'vscode'
 import { create, type Issue } from '../issue'
 import { isDirectory, isFile, isSymbolicLink, list } from '../vscode/fs'
 import { display, normalize } from '../vscode/uri'
-import { ignores, load, scope, type IgnoreLayer } from './ignore'
+import { extend, ignores, scope, type IgnoreChain } from './ignore'
 import { file, folder, sort, type DirectoryNode, type TreeNode } from './model'
 
 export interface WalkOptions {
   extensions?: ReadonlySet<string>
-  gitIgnore?: boolean
+  ignoreFiles: readonly string[]
+  token?: vscode.CancellationToken
 }
 
 export interface WalkResult {
@@ -16,21 +17,19 @@ export interface WalkResult {
   issues: Issue[]
 }
 
-export async function walk(rootUri: vscode.Uri, options: WalkOptions = {}): Promise<WalkResult> {
+export async function walk(rootUri: vscode.Uri, options: WalkOptions): Promise<WalkResult> {
   const root = normalize(rootUri)
   const tree = folder(display(root), root)
   const issues: Issue[] = []
   if (insideGitDirectory(root)) {
     return { tree, issues }
   }
-  const ignore = options.gitIgnore === false ? undefined : await scope(root)
-  if (ignore?.blocked) {
-    return { tree, issues: [ignore.blocked] }
+  const inherited = await scope(root, options.ignoreFiles)
+  if (inherited.kind === 'error') {
+    return { tree, issues: [inherited.issue] }
   }
-  const rootPath = ignore?.rootPath ?? ''
-  const layers = ignore?.layers ?? []
-  if (rootPath === '' || !ignores(layers, rootPath, true)) {
-    tree.children = await scan(root, rootPath, layers, options, issues)
+  if (inherited.kind === 'included') {
+    tree.children = await scan(root, inherited.path, inherited.chains, options, issues)
     sort(tree)
   }
   return { tree, issues }
@@ -39,20 +38,17 @@ export async function walk(rootUri: vscode.Uri, options: WalkOptions = {}): Prom
 async function scan(
   directory: vscode.Uri,
   relativePath: string,
-  layers: readonly IgnoreLayer[],
+  chains: readonly IgnoreChain[],
   options: WalkOptions,
   issues: Issue[]
 ): Promise<TreeNode[]> {
-  const active = [...layers]
-  if (options.gitIgnore !== false) {
-    const local = await load(directory, relativePath)
-    if (local.kind === 'error') {
-      issues.push(local.issue)
-      return []
-    }
-    if (local.kind === 'layer') {
-      active.push(local.layer)
-    }
+  if (options.token?.isCancellationRequested) {
+    return []
+  }
+  const local = await extend(chains, directory, relativePath)
+  if (local.kind === 'error') {
+    issues.push(local.issue)
+    return []
   }
   const result = await list(directory)
   if (result.kind === 'error') {
@@ -66,13 +62,13 @@ async function scan(
     }
     const entryPath = path.posix.join(relativePath, name)
     const isFolder = isDirectory(type)
-    if (ignores(active, entryPath, isFolder)) {
+    if (ignores(local.chains, entryPath, isFolder)) {
       continue
     }
     const uri = normalize(vscode.Uri.joinPath(directory, name))
     if (isFolder) {
       const node = folder(name, uri)
-      node.children = await scan(uri, entryPath, active, options, issues)
+      node.children = await scan(uri, entryPath, local.chains, options, issues)
       nodes.push(node)
     } else if (isFile(type) && included(name, options.extensions)) {
       nodes.push(file(uri))

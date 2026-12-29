@@ -2,77 +2,109 @@ import * as path from 'node:path'
 import * as vscode from 'vscode'
 import { type Issue } from '../issue'
 import { type FileNode } from '../tree/model'
-import { read } from '../vscode/fs'
-import { relative } from '../vscode/uri'
+import { MAX_FILE_MIB, read } from '../vscode/fs'
+import { display, relative } from '../vscode/uri'
 
-export interface Options {
-  root?: vscode.Uri
-  issues: readonly Issue[]
-}
+const MAX_DOCUMENT_MIB = 32
+const MAX_DOCUMENT_BYTES = MAX_DOCUMENT_MIB * 1024 * 1024
 
-export interface Result {
-  content: string
-  fileCount: number
-  handledCount: number
-}
+type Outcome = 'handled' | 'oversized' | 'failed'
 
-interface Entry {
-  content: string
-  handled: boolean
-}
+export type Counts = Record<Outcome, number>
 
-export async function build(files: readonly FileNode[], options: Options): Promise<Result> {
-  const entries = await Promise.all(files.map(file => format(file, options)))
-  const sections = entries.map(entry => entry.content)
-  const problems = diagnostics(options.issues, options.root)
-  if (problems) {
-    sections.unshift(problems)
+export class Markdown {
+  private readonly parts: string[] = []
+  private size = 0
+
+  get content(): string {
+    return this.parts.join('')
   }
-  return {
-    content: sections.join('\n\n'),
-    fileCount: files.length,
-    handledCount: entries.filter(entry => entry.handled).length,
+
+  section(title: string): void {
+    this.write(this.parts.length > 0 ? `\n\n${title}` : title)
+  }
+
+  append(...lines: string[]): void {
+    for (const line of lines) {
+      this.write(`\n${line}`)
+    }
+  }
+
+  private write(text: string): void {
+    this.size += Buffer.byteLength(text)
+    if (this.size > MAX_DOCUMENT_BYTES) {
+      throw new Error(
+        `The document exceeds the ${MAX_DOCUMENT_MIB} MiB limit. Select fewer resources or exclude more files.`
+      )
+    }
+    this.parts.push(text)
   }
 }
 
-async function format(file: FileNode, options: Options): Promise<Entry> {
-  const filePath = location(file.uri, options.root)
+export async function build(
+  markdown: Markdown,
+  files: readonly FileNode[],
+  root: vscode.Uri | undefined,
+  token: vscode.CancellationToken
+): Promise<Counts> {
+  const counts: Counts = { handled: 0, oversized: 0, failed: 0 }
+  for (const file of files) {
+    if (token.isCancellationRequested) {
+      break
+    }
+    const outcome = await appendFile(markdown, file, root)
+    counts[outcome]++
+  }
+  return counts
+}
+
+export function appendIssues(
+  markdown: Markdown,
+  issues: readonly Issue[],
+  root: vscode.Uri | undefined
+): void {
+  if (issues.length === 0) {
+    return
+  }
+  const entries = issues.map(
+    issue => `- ${title(issue)}: ${location(issue.uri, root)} — ${issue.message}`
+  )
+  markdown.section('Discovery issues:')
+  markdown.append('', ...entries)
+}
+
+async function appendFile(
+  markdown: Markdown,
+  file: FileNode,
+  root: vscode.Uri | undefined
+): Promise<Outcome> {
+  markdown.section(`File: ${location(file.uri, root)}`)
   const result = await read(file.uri)
-  if (result.kind === 'text') {
-    return formatText(filePath, extension(file), result.text)
-  }
-  if (result.kind === 'missing') {
-    return {
-      content: `File: ${filePath}\n(file not found)`,
-      handled: true,
-    }
-  }
-  if (result.kind === 'binary') {
-    return {
-      content: `File: ${filePath}\n(Binary file omitted)`,
-      handled: true,
-    }
-  }
-  return {
-    content: [`File: ${filePath}`, '```error', `Error reading file: ${result.message}`, '```'].join(
-      '\n'
-    ),
-    handled: false,
+  switch (result.kind) {
+    case 'text':
+      markdown.append(...formatText(extension(file), result.text))
+      return 'handled'
+    case 'missing':
+      markdown.append('(file not found)')
+      return 'handled'
+    case 'binary':
+      markdown.append('(Binary file omitted)')
+      return 'handled'
+    case 'oversized':
+      markdown.append(`(File omitted: exceeds the ${MAX_FILE_MIB} MiB limit)`)
+      return 'oversized'
+    case 'error':
+      markdown.append('```error', `Error reading file: ${result.message}`, '```')
+      return 'failed'
   }
 }
 
-function formatText(filePath: string, fileExtension: string, content: string): Entry {
+function formatText(fileExtension: string, content: string): string[] {
   if (content.trim() === '') {
-    return {
-      content: `File: ${filePath}\n(empty file)`,
-      handled: true,
-    }
+    return ['(empty file)']
   }
   const delimiter = fence(fileExtension)
-  return {
-    content: [`File: ${filePath}`, `${delimiter}${fileExtension}`, content, delimiter].join('\n'),
-    handled: true,
-  }
+  return [`${delimiter}${fileExtension}`, content, delimiter]
 }
 
 function fence(fileExtension: string): string {
@@ -81,22 +113,12 @@ function fence(fileExtension: string): string {
     : '```'
 }
 
-function diagnostics(issues: readonly Issue[], root: vscode.Uri | undefined): string | undefined {
-  if (issues.length === 0) {
-    return undefined
-  }
-  const entries = issues.map(
-    issue => `- ${title(issue.kind)}: ${location(issue.uri, root)} — ${issue.message}`
-  )
-  return ['Discovery issues:', entries.join('\n')].join('\n\n')
-}
-
-function title(kind: Issue['kind']): string {
-  switch (kind) {
+function title(issue: Issue): string {
+  switch (issue.kind) {
     case 'selection':
       return 'Selected resource unavailable'
     case 'ignore':
-      return '.gitignore unavailable'
+      return `${display(issue.uri)} unavailable`
     case 'directory':
       return 'Directory unavailable'
   }

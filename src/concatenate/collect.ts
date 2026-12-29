@@ -2,9 +2,10 @@ import * as vscode from 'vscode'
 import { type Issue, unique } from '../issue'
 import { merge } from '../tree/merge'
 import { type DirectoryNode, type FileNode } from '../tree/model'
-import { walk, type WalkOptions } from '../tree/walk'
-import { common, identity, normalize } from '../vscode/uri'
-import { type Selection } from './select'
+import { walk } from '../tree/walk'
+import { common } from '../vscode/uri'
+import { traversal, workspace, type Overrides } from './options'
+import { type ResourceType, type Selection } from './select'
 
 export interface Collection {
   tree: DirectoryNode
@@ -15,35 +16,30 @@ export interface Collection {
 
 export async function collect(
   selection: Selection,
-  options: WalkOptions = {}
+  overrides: Overrides,
+  token: vscode.CancellationToken
 ): Promise<Collection> {
-  const walks = await Promise.all(selection.folders.map(target => walk(target, options)))
+  const targets = selection.resources.map(resource => resource.uri)
+  const walks = await Promise.all(
+    urisOf(selection, 'directory').map(folder =>
+      walk(folder, { ...traversal(folder, overrides), token })
+    )
+  )
   const merged = merge({
-    targets: selection.targets,
+    targets,
     folders: walks.map(result => result.tree),
-    files: selection.files,
+    files: urisOf(selection, 'file'),
   })
   return {
     tree: merged.tree,
     files: merged.files,
-    headerRoot: headers(selection.targets),
+    headerRoot: workspace(targets) ?? common(targets),
     issues: unique([...selection.issues, ...walks.flatMap(result => result.issues)]),
   }
 }
 
-function headers(targets: readonly vscode.Uri[]): vscode.Uri | undefined {
-  if (targets.length === 0) {
-    return undefined
-  }
-  const first = vscode.workspace.getWorkspaceFolder(targets[0])
-  if (
-    first &&
-    targets.every(target => {
-      const folder = vscode.workspace.getWorkspaceFolder(target)
-      return folder !== undefined && identity(folder.uri) === identity(first.uri)
-    })
-  ) {
-    return normalize(first.uri)
-  }
-  return common(targets)
+function urisOf(selection: Selection, type: ResourceType): vscode.Uri[] {
+  return selection.resources
+    .filter(resource => resource.type === type)
+    .map(resource => resource.uri)
 }
